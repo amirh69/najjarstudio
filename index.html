@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#161412">
+<title>ورود - نجار استودیو</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Naskh+Arabic:wght@400;700&display=swap">
+<style>
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#161412;color:#eee7de;font-family:'Noto Naskh Arabic',Tahoma,serif}
+form{width:min(340px,90vw);background:#221e1b;border:1px solid #443c35;border-radius:14px;padding:22px;display:flex;flex-direction:column;gap:10px}
+h1{margin:0 0 6px;font-size:22px;text-align:center}
+input,button{font:inherit;font-size:16px;padding:9px 12px;border-radius:8px;border:1px solid #6a5d51;background:#2b2622;color:#eee7de}
+input{direction:ltr;text-align:left}
+button{background:#e6b877;color:#1a1410;border:0;font-weight:700;cursor:pointer}
+button:disabled{opacity:.5}
+p{margin:0;min-height:1.6em;color:#e6b877;font-size:14px;text-align:center}
+</style>
+</head>
+<body>
+<form id="f" autocomplete="on">
+  <h1>نجار استودیو</h1>
+  <label for="u">نام کاربری</label><input id="u" autocomplete="username" autocapitalize="none" spellcheck="false">
+  <label for="p">رمز عبور</label><input id="p" type="password" autocomplete="current-password">
+  <button id="go" disabled>ورود</button>
+  <p id="msg" role="status">در حال آماده‌سازی…</p>
+</form>
+<script src="config.js"></script>
+<script>
+(function () {
+  'use strict';
+  var LIB = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/dist/umd/supabase.js', SRI = 'sha384-8iyj9fdzaHyaEbnrpV+/XO7DfQDpyCLUCXjvf8ZUSCdo2V6Tl2aFEkgp+PKsaN+p';
+  var BUCKET = 'najjar-app', FILE = 'app.html', DOMAIN = '@najjar.local';
+  var cfg = window.NS_CONFIG || {}, url = String(cfg.supabaseUrl || '').trim().replace(/\/+$/, ''), key = String(cfg.supabaseKey || '').trim();
+  var $ = function (id) { return document.getElementById(id); };
+  var sb, user, open = false;
+  function msg(t) { var m = $('msg'); if (m) m.textContent = t; }
+  function ready() { var b = $('go'); if (b) b.disabled = false; }
+  function check() {
+    return sb.from('app_users').select('username,active,is_admin').eq('user_id', user.id).maybeSingle().then(function (r) { if (r.error) throw r.error; return r.data; });
+  }
+  function deny(t) { msg(t); return sb.auth.signOut({ scope: 'local' }).then(ready, ready); }
+  function watch() {
+    if (!open) return;
+    check().then(function (me) { if (!me || !me.active) return sb.auth.signOut({ scope: 'local' }).then(function () { location.reload(); }); }).catch(function () { /* قطعی موقت اینترنت */ });
+  }
+  function enter() {
+    msg('در حال بررسی حساب…'); $('go').disabled = true;
+    return check().then(function (me) {
+      if (!me || !me.active) return deny('این حساب فعال نیست. با مدیر برنامه تماس بگیرید.');
+      msg('در حال دریافت برنامه…');
+      return sb.auth.getSession().then(function (s) {
+        return fetch(url + '/storage/v1/object/authenticated/' + BUCKET + '/' + FILE, { headers: { apikey: key, Authorization: 'Bearer ' + s.data.session.access_token }, cache: 'no-store' });
+      }).then(function (res) {
+        if (!res.ok) throw new Error('فایل برنامه دریافت نشد (' + res.status + '). مدیر باید app.html را در Supabase آپلود کند.');
+        return res.text();
+      }).then(function (html) { start(me, html); });
+    }).catch(function (e) { msg(e.message || 'خطا در اتصال'); ready(); });
+  }
+  function start(me, html) {
+    /* اگر کاربر دیگری در همین مرورگر وارد شد، کلیدهای نفر قبل پاک شود */
+    try {
+      if (localStorage.getItem('ns_owner') !== user.id) {
+        if (localStorage.getItem('ns_owner')) ['ns_claude_key', 'ns_gemini_key', 'ns_cf_url', 'ns_cf_key'].forEach(function (k) { localStorage.removeItem(k); });
+        localStorage.setItem('ns_owner', user.id);
+      }
+    } catch (e) { }
+    window.NS_GATE = { sb: sb, user: user, me: me, domain: DOMAIN };
+    open = true;
+    document.open(); document.write(html); document.close();
+    setInterval(watch, 120000);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) watch(); });
+  }
+  if (!url || !key) return msg('فایل config.js پر نشده است.');
+  if (/^sb_secret_/.test(key)) return msg('کلید محرمانه (secret) در config.js گذاشته شده؛ فوراً آن را باطل کنید.');
+  var s = document.createElement('script'); s.src = LIB; s.integrity = SRI; s.crossOrigin = 'anonymous';
+  s.onerror = function () { msg('کتابخانه‌ی ورود بارگیری نشد؛ اینترنت را بررسی و صفحه را تازه کنید.'); };
+  s.onload = function () {
+    sb = window.supabase.createClient(url, key);
+    sb.auth.onAuthStateChange(function (ev) { if (ev === 'SIGNED_OUT' && open) location.reload(); });
+    sb.auth.getSession().then(function (r) {
+      if (r.data.session) { user = r.data.session.user; return enter(); }
+      msg(''); ready();
+    });
+    $('f').onsubmit = function (e) {
+      e.preventDefault();
+      var name = $('u').value.trim().toLowerCase(), pass = $('p').value;
+      if (!name || !pass) return msg('نام کاربری و رمز را وارد کنید.');
+      $('go').disabled = true; msg('در حال ورود…');
+      sb.auth.signInWithPassword({ email: name.indexOf('@') < 0 ? name + DOMAIN : name, password: pass }).then(function (r) {
+        if (r.error) { msg(/invalid login/i.test(r.error.message) ? 'نام کاربری یا رمز اشتباه است.' : /banned/i.test(r.error.message) ? 'این حساب مسدود است.' : r.error.message); ready(); return; }
+        user = r.data.user; enter();
+      }).catch(function () { msg('اتصال برقرار نشد.'); ready(); });
+    };
+  };
+  document.head.appendChild(s);
+})();
+</script>
+</body>
+</html>
